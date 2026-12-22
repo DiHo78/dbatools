@@ -46,6 +46,16 @@ Describe $CommandName -Tag UnitTests {
             @{ Label = "SQL Server 2022"; ServerProperty = $sql2022; Feature = "CurrentTimeZoneId"; Expected = $true }
             @{ Label = "Azure SQL Database"; ServerProperty = $azureSqlDb; Feature = "CurrentTimeZoneId"; Expected = $true }
             @{ Label = "Managed Instance"; ServerProperty = $managedInstance; Feature = "CurrentTimeZoneId"; Expected = $true }
+            @{ Label = "SQL Server 2014"; ServerProperty = $sql2014; Feature = "DatabaseScopedConfiguration"; Expected = $false }
+            @{ Label = "SQL Server 2016 RTM"; ServerProperty = $sql2016; Feature = "DatabaseScopedConfiguration"; Expected = $true }
+            @{ Label = "SQL Server 2017"; ServerProperty = $sql2017; Feature = "DatabaseScopedConfiguration"; Expected = $true }
+            @{ Label = "Azure SQL Database"; ServerProperty = $azureSqlDb; Feature = "DatabaseScopedConfiguration"; Expected = $true }
+            @{ Label = "Managed Instance"; ServerProperty = $managedInstance; Feature = "DatabaseScopedConfiguration"; Expected = $true }
+            @{ Label = "SQL Server 2014"; ServerProperty = $sql2014; Feature = "DatabaseScopedConfigurationIsValueDefault"; Expected = $false }
+            @{ Label = "SQL Server 2016 RTM"; ServerProperty = $sql2016; Feature = "DatabaseScopedConfigurationIsValueDefault"; Expected = $false }
+            @{ Label = "SQL Server 2017"; ServerProperty = $sql2017; Feature = "DatabaseScopedConfigurationIsValueDefault"; Expected = $true }
+            @{ Label = "Azure SQL Database"; ServerProperty = $azureSqlDb; Feature = "DatabaseScopedConfigurationIsValueDefault"; Expected = $true }
+            @{ Label = "Managed Instance"; ServerProperty = $managedInstance; Feature = "DatabaseScopedConfigurationIsValueDefault"; Expected = $true }
         )
 
         $unreadableCases = @(
@@ -104,6 +114,8 @@ Describe $CommandName -Tag IntegrationTests {
             @{ Feature = "QueryStoreCustomCapturePolicy"; FirstMajor = 15 }
             @{ Feature = "QueryStoreOnModel"; FirstMajor = 16 }
             @{ Feature = "CurrentTimeZoneId"; FirstMajor = 16 }
+            @{ Feature = "DatabaseScopedConfiguration"; FirstMajor = 13 }
+            @{ Feature = "DatabaseScopedConfigurationIsValueDefault"; FirstMajor = 14 }
         )
 
         $azureCases = @(
@@ -113,6 +125,8 @@ Describe $CommandName -Tag IntegrationTests {
             @{ Feature = "QueryStoreCustomCapturePolicy"; Expected = $true }
             @{ Feature = "QueryStoreOnModel"; Expected = $false }
             @{ Feature = "CurrentTimeZoneId"; Expected = $true }
+            @{ Feature = "DatabaseScopedConfiguration"; Expected = $true }
+            @{ Feature = "DatabaseScopedConfigurationIsValueDefault"; Expected = $true }
         )
     }
 

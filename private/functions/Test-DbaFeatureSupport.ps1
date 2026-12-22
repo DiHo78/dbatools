@@ -54,34 +54,45 @@ function Test-DbaFeatureSupport {
     # (MAX_PLANS_PER_QUERY), the wait statistics of SQL Server 2017, the custom capture policy of SQL Server 2019,
     # and a readable Query Store on model from SQL Server 2022 on. Azure SQL Database has no model a user can reach.
     $featureRule = @{
-        QueryStore                    = @{
+        QueryStore                                = @{
             SqlServer        = [version]"13.0"
             AzureSqlDatabase = $true
             ManagedInstance  = $true
         }
-        QueryStoreWaitStats           = @{
+        QueryStoreWaitStats                       = @{
             SqlServer        = [version]"14.0"
             AzureSqlDatabase = $true
             ManagedInstance  = $true
         }
-        QueryStoreMaxPlansPerQuery    = @{
+        QueryStoreMaxPlansPerQuery                = @{
             SqlServer        = [version]"13.0"
             AzureSqlDatabase = $true
             ManagedInstance  = $true
         }
-        QueryStoreCustomCapturePolicy = @{
+        QueryStoreCustomCapturePolicy             = @{
             SqlServer        = [version]"15.0"
             AzureSqlDatabase = $true
             ManagedInstance  = $true
         }
-        QueryStoreOnModel             = @{
+        QueryStoreOnModel                         = @{
             SqlServer        = [version]"16.0"
             AzureSqlDatabase = $false
             ManagedInstance  = $true
         }
         # CURRENT_TIMEZONE_ID() names the time zone of the instance, which AT TIME ZONE takes to convert its local times.
-        CurrentTimeZoneId             = @{
+        CurrentTimeZoneId                         = @{
             SqlServer        = [version]"16.0"
+            AzureSqlDatabase = $true
+            ManagedInstance  = $true
+        }
+        # sys.database_scoped_configurations came with SQL Server 2016, its column is_value_default with SQL Server 2017.
+        DatabaseScopedConfiguration               = @{
+            SqlServer        = [version]"13.0"
+            AzureSqlDatabase = $true
+            ManagedInstance  = $true
+        }
+        DatabaseScopedConfigurationIsValueDefault = @{
+            SqlServer        = [version]"14.0"
             AzureSqlDatabase = $true
             ManagedInstance  = $true
         }
