@@ -531,6 +531,7 @@ $script:xplat = @(
         'Test-DbaBackupEncrypted',
         'New-DbaDirectory',
         'Get-DbaDbQueryStoreOption',
+        'Get-DbaDbScopedConfiguration',
         'Set-DbaDbQueryStoreOption',
         'Restore-DbaDatabase',
         'Get-DbaDbFileMapping',

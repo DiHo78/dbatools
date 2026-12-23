@@ -279,6 +279,7 @@
         'Get-DbaDbRole',
         'Get-DbaDbRoleMember',
         'Get-DbaDbSchema',
+        'Get-DbaDbScopedConfiguration',
         'Get-DbaDbSequence',
         'Get-DbaDbServiceBrokerService',
         'Get-DbaDbSharePoint',
