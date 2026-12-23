@@ -172,13 +172,14 @@ function Set-DbaDbScopedConfiguration {
                 # object tree of a target over a connection of its own, which stays in the database and blocks a later drop.
                 foreach ($configurationName in $Name) {
                     try {
-                        $configuration = Get-DbaDbScopedConfiguration -InputObject $db -Name $configurationName -EnableException
+                        # The filter here and not -Name, because an empty -Name returns every entry.
+                        $configuration = Get-DbaDbScopedConfiguration -InputObject $db -EnableException | Where-Object Name -eq $configurationName
                     } catch {
                         Stop-Function -Message "Cannot read $configurationName of $($db.Name) on $server" -ErrorRecord $_ -Target $db.Name -Continue
                     }
 
                     if (-not $configuration) {
-                        Stop-Function -Message "The database scoped configuration $configurationName does not exist in $($db.Name) on $server" -Category ObjectNotFound -Target $db.Name -Continue
+                        Stop-Function -Message "The database scoped configuration [$configurationName] does not exist in $($db.Name) on $server" -Category ObjectNotFound -Target $db.Name -Continue
                     }
 
                     if ($configuration.Value -eq $Value) {

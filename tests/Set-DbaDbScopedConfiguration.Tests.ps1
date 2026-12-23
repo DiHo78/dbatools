@@ -124,10 +124,26 @@ ALTER DATABASE SCOPED CONFIGURATION SET QUERY_OPTIMIZER_HOTFIXES = OFF;
             }
             $resultsMissingName = @(Set-DbaDbScopedConfiguration @splatMissingName)
             @($warnMissingName).Count | Should -Be 2
-            $warnMissingName[0] | Should -Match "DBATOOLSCI_MISSING does not exist in $dbName"
-            $warnMissingName[1] | Should -Match "DBATOOLSCI_MISSING does not exist in $otherDbName"
+            $warnMissingName[0] | Should -Match "\[DBATOOLSCI_MISSING\] does not exist in $dbName"
+            $warnMissingName[1] | Should -Match "\[DBATOOLSCI_MISSING\] does not exist in $otherDbName"
             $resultsMissingName.Database | Should -Be @($dbName, $otherDbName)
             $resultsMissingName.Name | Select-Object -Unique | Should -Be "MAXDOP"
+        }
+
+        It "Reports an empty name instead of taking it for every entry" {
+            $splatEmptyName = @{
+                SqlInstance     = $TestConfig.InstanceSingle
+                Database        = $dbName
+                Name            = "", "QUERY_OPTIMIZER_HOTFIXES"
+                Value           = "ON"
+                WarningVariable = "warnEmptyName"
+                WarningAction   = "SilentlyContinue"
+            }
+            $resultsEmptyName = @(Set-DbaDbScopedConfiguration @splatEmptyName)
+            @($warnEmptyName).Count | Should -Be 1
+            $warnEmptyName[0] | Should -Match "\[\] does not exist in $dbName"
+            $resultsEmptyName.Count | Should -Be 1
+            $resultsEmptyName[0].Name | Should -Be "QUERY_OPTIMIZER_HOTFIXES"
         }
     }
 
