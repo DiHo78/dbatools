@@ -15,8 +15,10 @@ Describe $CommandName -Tag UnitTests {
                 "SqlCredential",
                 "Database",
                 "ExcludeDatabase",
+                "InputObject",
                 "Name",
                 "Value",
+                "ValueForSecondary",
                 "EnableException"
             )
             Compare-Object -ReferenceObject $expectedParameters -DifferenceObject $hasParameters | Should -BeNullOrEmpty
@@ -46,7 +48,11 @@ Describe $CommandName -Tag IntegrationTests {
 
         # The catalog view is read directly, so that no test relies on the SMO objects the command itself uses.
         $changedQuery = "SELECT name FROM sys.database_scoped_configurations WHERE is_value_default = 0 ORDER BY name"
+        $entryQuery = "SELECT CAST(value AS nvarchar(60)) AS value, CAST(value_for_secondary AS nvarchar(60)) AS secondary FROM sys.database_scoped_configurations WHERE name = "
         $resetQuery = @"
+ALTER DATABASE SCOPED CONFIGURATION SET IDENTITY_CACHE = ON;
+ALTER DATABASE SCOPED CONFIGURATION FOR SECONDARY SET LEGACY_CARDINALITY_ESTIMATION = PRIMARY;
+ALTER DATABASE SCOPED CONFIGURATION FOR SECONDARY SET QUERY_OPTIMIZER_HOTFIXES = PRIMARY;
 ALTER DATABASE SCOPED CONFIGURATION SET LEGACY_CARDINALITY_ESTIMATION = OFF;
 ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = 0;
 ALTER DATABASE SCOPED CONFIGURATION SET QUERY_OPTIMIZER_HOTFIXES = OFF;
@@ -93,8 +99,28 @@ ALTER DATABASE SCOPED CONFIGURATION SET QUERY_OPTIMIZER_HOTFIXES = OFF;
                 $resultsBadValue = Set-DbaDbScopedConfiguration @splatBadValue
                 $resultsBadValue | Should -BeNullOrEmpty
                 $warnBadValue -join "`n" | Should -Match "T-SQL"
+
+                $splatBadValue.Remove("Value")
+                $splatBadValue["ValueForSecondary"] = $badValue
+                $resultsBadValue = Set-DbaDbScopedConfiguration @splatBadValue
+                $resultsBadValue | Should -BeNullOrEmpty
+                $warnBadValue -join "`n" | Should -Match "T-SQL"
             }
             $server.Query($changedQuery, $dbName) | Should -BeNullOrEmpty
+            $server.Query("$entryQuery 'MAXDOP'", $dbName).secondary | Should -BeOfType System.DBNull
+        }
+
+        It "Asks for a value when it gets neither -Value nor -ValueForSecondary" {
+            $splatNoValue = @{
+                SqlInstance     = $TestConfig.InstanceSingle
+                Database        = $dbName
+                Name            = "MAXDOP"
+                WarningVariable = "warnNoValue"
+                WarningAction   = "SilentlyContinue"
+            }
+            $resultsNoValue = Set-DbaDbScopedConfiguration @splatNoValue
+            $resultsNoValue | Should -BeNullOrEmpty
+            $warnNoValue -join "`n" | Should -Match "You must specify Value, ValueForSecondary or both"
         }
 
         It "Changes nothing when -Database is empty" {
@@ -189,6 +215,165 @@ ALTER DATABASE SCOPED CONFIGURATION SET QUERY_OPTIMIZER_HOTFIXES = OFF;
 
         It "Changes nothing with -WhatIf" {
             $null = Set-DbaDbScopedConfiguration -SqlInstance $TestConfig.InstanceSingle -Database $dbName -Name MAXDOP -Value 2 -WhatIf
+            $server.Query($changedQuery, $dbName) | Should -BeNullOrEmpty
+        }
+    }
+
+    Context "When changing values for secondaries" {
+        It "Sets the value for secondaries and resets it with PRIMARY" {
+            $splatSecondary = @{
+                SqlInstance = $TestConfig.InstanceSingle
+                Database    = $dbName
+                Name        = "LEGACY_CARDINALITY_ESTIMATION"
+            }
+            $resultsSecondary = Set-DbaDbScopedConfiguration @splatSecondary -ValueForSecondary ON
+            $resultsSecondary.ValueForSecondary | Should -Be "ON"
+            $resultsSecondary.Value | Should -Be "OFF"
+            $server.Query("$entryQuery 'LEGACY_CARDINALITY_ESTIMATION'", $dbName).secondary | Should -Be "1"
+
+            $resultsReset = Set-DbaDbScopedConfiguration @splatSecondary -ValueForSecondary PRIMARY
+            $resultsReset.ValueForSecondary | Should -Be "PRIMARY"
+            $server.Query("$entryQuery 'LEGACY_CARDINALITY_ESTIMATION'", $dbName).secondary | Should -BeOfType System.DBNull
+        }
+
+        It "Applies the valid entry and reports the server's error for IDENTITY_CACHE" {
+            $splatIdentityCache = @{
+                SqlInstance       = $TestConfig.InstanceSingle
+                Database          = $dbName
+                Name              = "IDENTITY_CACHE", "LEGACY_CARDINALITY_ESTIMATION"
+                ValueForSecondary = "ON"
+                WarningVariable   = "warnIdentityCache"
+                WarningAction     = "SilentlyContinue"
+            }
+            $resultsIdentityCache = @(Set-DbaDbScopedConfiguration @splatIdentityCache)
+            @($warnIdentityCache).Count | Should -Be 1
+            $warnIdentityCache[0] | Should -Match "ValueForSecondary of IDENTITY_CACHE.*only allowed to be set for the primary"
+            $resultsIdentityCache.Name | Should -Be "LEGACY_CARDINALITY_ESTIMATION"
+            $resultsIdentityCache.ValueForSecondary | Should -Be "ON"
+        }
+
+        It "Applies -Value when the server rejects -ValueForSecondary" {
+            $splatRejectSecondary = @{
+                SqlInstance       = $TestConfig.InstanceSingle
+                Database          = $dbName
+                Name              = "IDENTITY_CACHE"
+                Value             = "OFF"
+                ValueForSecondary = "OFF"
+                WarningVariable   = "warnRejectSecondary"
+                WarningAction     = "SilentlyContinue"
+            }
+            $resultsRejectSecondary = @(Set-DbaDbScopedConfiguration @splatRejectSecondary)
+            @($warnRejectSecondary).Count | Should -Be 1
+            $warnRejectSecondary[0] | Should -Match "Cannot change ValueForSecondary of IDENTITY_CACHE"
+            $resultsRejectSecondary.Count | Should -Be 1
+            $resultsRejectSecondary[0].Value | Should -Be "OFF"
+            $resultsRejectSecondary[0].ValueForSecondary | Should -Be "PRIMARY"
+            $server.Query("$entryQuery 'IDENTITY_CACHE'", $dbName).value | Should -Be "0"
+
+            # Now -Value is already set, so nothing is changed and only the error is left.
+            $resultsRejectAgain = Set-DbaDbScopedConfiguration @splatRejectSecondary
+            $resultsRejectAgain | Should -BeNullOrEmpty
+            @($warnRejectSecondary).Count | Should -Be 1
+        }
+
+        It "Applies -ValueForSecondary when the server rejects -Value" {
+            $splatRejectValue = @{
+                SqlInstance       = $TestConfig.InstanceSingle
+                Database          = $dbName
+                Name              = "LEGACY_CARDINALITY_ESTIMATION"
+                Value             = "MAYBE"
+                ValueForSecondary = "ON"
+                WarningVariable   = "warnRejectValue"
+                WarningAction     = "SilentlyContinue"
+            }
+            $resultsRejectValue = @(Set-DbaDbScopedConfiguration @splatRejectValue)
+            @($warnRejectValue).Count | Should -Be 1
+            $warnRejectValue[0] | Should -Match "Cannot change Value of LEGACY_CARDINALITY_ESTIMATION.*Incorrect syntax near"
+            $resultsRejectValue.Count | Should -Be 1
+            $resultsRejectValue[0].Value | Should -Be "OFF"
+            $resultsRejectValue[0].ValueForSecondary | Should -Be "ON"
+        }
+
+        It "Returns the entry once when both values are changed and when both are already set" {
+            $splatBoth = @{
+                SqlInstance       = $TestConfig.InstanceSingle
+                Database          = $dbName
+                Name              = "QUERY_OPTIMIZER_HOTFIXES"
+                Value             = "ON"
+                ValueForSecondary = "OFF"
+                WarningVariable   = "warnBoth"
+            }
+            foreach ($run in "changed", "already set") {
+                $resultsBoth = @(Set-DbaDbScopedConfiguration @splatBoth)
+                $warnBoth | Should -BeNullOrEmpty -Because $run
+                $resultsBoth.Count | Should -Be 1 -Because $run
+                $resultsBoth[0].Value | Should -Be "ON" -Because $run
+                $resultsBoth[0].ValueForSecondary | Should -Be "OFF" -Because $run
+            }
+        }
+    }
+
+    Context "When using the pipeline" {
+        BeforeEach {
+            # A connection of its own, so that an unsaved change of one test does not reach another.
+            $pipeServer = Connect-DbaInstance -SqlInstance $TestConfig.InstanceSingle
+            $recoveryModelBefore = $server.Query("SELECT recovery_model_desc FROM sys.databases WHERE name = '$dbName'").recovery_model_desc
+            $unsavedRecoveryModel = if ($recoveryModelBefore -eq "SIMPLE") { "Full" } else { "Simple" }
+        }
+
+        It "Changes each entry piped from Get-DbaDbScopedConfiguration and no other" {
+            $splatPipeEntry = @{
+                SqlInstance = $pipeServer
+                Database    = $dbName, $otherDbName
+                Name        = "QUERY_OPTIMIZER_HOTFIXES", "LEGACY_CARDINALITY_ESTIMATION"
+            }
+            $resultsPipeEntry = @(Get-DbaDbScopedConfiguration @splatPipeEntry | Set-DbaDbScopedConfiguration -Value ON -WarningVariable warnPipeEntry)
+            $warnPipeEntry | Should -BeNullOrEmpty
+            $resultsPipeEntry.Count | Should -Be 4
+            $resultsPipeEntry.Value | Select-Object -Unique | Should -Be "ON"
+            foreach ($pipeDbName in $dbName, $otherDbName) {
+                $server.Query($changedQuery, $pipeDbName).name | Should -Be @("LEGACY_CARDINALITY_ESTIMATION", "QUERY_OPTIMIZER_HOTFIXES")
+            }
+        }
+
+        It "Changes the named entries of databases piped from Get-DbaDatabase, but not of system databases" {
+            $resultsPipeDb = @(Get-DbaDatabase -SqlInstance $pipeServer -Database $dbName, $otherDbName, "model" | Set-DbaDbScopedConfiguration -Name MAXDOP -Value 2)
+            $resultsPipeDb.Database | Sort-Object | Should -Be @($dbName, $otherDbName)
+            $resultsPipeDb.Value | Select-Object -Unique | Should -Be "2"
+            $resultsPipeDb[0].SqlInstance | Should -Be $server.DomainInstanceName
+            $server.Query($changedQuery, "model") | Should -BeNullOrEmpty
+        }
+
+        It "Keeps an unsaved change of a piped database on the caller's object" {
+            $pipedDb = Get-DbaDatabase -SqlInstance $pipeServer -Database $dbName
+            $pipedDb.RecoveryModel = $unsavedRecoveryModel
+            $resultsUnsavedDb = $pipedDb | Set-DbaDbScopedConfiguration -Name MAXDOP -Value 2
+            $resultsUnsavedDb.Value | Should -Be "2"
+            $server.Query("SELECT recovery_model_desc FROM sys.databases WHERE name = '$dbName'").recovery_model_desc | Should -Be $recoveryModelBefore
+            $pipedDb.RecoveryModel | Should -Be $unsavedRecoveryModel
+        }
+
+        It "Keeps an unsaved change of the database of a piped entry on the caller's object" {
+            $pipedEntry = Get-DbaDbScopedConfiguration -SqlInstance $pipeServer -Database $dbName -Name MAXDOP
+            $pipedEntry.Parent.RecoveryModel = $unsavedRecoveryModel
+            $resultsUnsavedEntry = $pipedEntry | Set-DbaDbScopedConfiguration -Value 2
+            $resultsUnsavedEntry.Value | Should -Be "2"
+            $server.Query("SELECT recovery_model_desc FROM sys.databases WHERE name = '$dbName'").recovery_model_desc | Should -Be $recoveryModelBefore
+            $pipedEntry.Parent.RecoveryModel | Should -Be $unsavedRecoveryModel
+        }
+
+        It "Refuses piped input that is combined with parameters that would not apply to it" {
+            $pipedDb = Get-DbaDatabase -SqlInstance $pipeServer -Database $dbName
+            $null = $pipedDb | Set-DbaDbScopedConfiguration -ExcludeDatabase $dbName -Name MAXDOP -Value 2 -WarningVariable warnCombined -WarningAction SilentlyContinue
+            $warnCombined -join "`n" | Should -Match "InputObject cannot be combined with"
+
+            $null = $pipedDb | Set-DbaDbScopedConfiguration -Value 2 -WarningVariable warnNoName -WarningAction SilentlyContinue
+            $warnNoName -join "`n" | Should -Match "You must specify Name"
+
+            $null = $pipedDb | Get-DbaDbScopedConfiguration | Set-DbaDbScopedConfiguration -Name MAXDOP -Value 2 -WarningVariable warnEntryName -WarningAction SilentlyContinue
+            @($warnEntryName).Count | Should -Be 1
+            $warnEntryName[0] | Should -Match "Name cannot be combined with"
+
             $server.Query($changedQuery, $dbName) | Should -BeNullOrEmpty
         }
     }

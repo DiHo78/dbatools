@@ -1,14 +1,15 @@
 function Set-DbaDbScopedConfiguration {
     <#
     .SYNOPSIS
-        Changes the value of database scoped configurations in named user databases.
+        Changes database scoped configurations of user databases, also for secondary replicas.
 
     .DESCRIPTION
-        Sets one value for one or more database scoped configurations, such as QUERY_OPTIMIZER_HOTFIXES or LEGACY_CARDINALITY_ESTIMATION, in the databases you name. Each configuration is changed with its own ALTER DATABASE SCOPED CONFIGURATION statement, so when the server rejects one of them, its error is reported and the others are still changed. A configuration that already has the value is left alone.
+        Sets the value, the value for secondaries or both for one or more database scoped configurations, such as QUERY_OPTIMIZER_HOTFIXES or LEGACY_CARDINALITY_ESTIMATION, in the databases you name or pipe in. Each value is changed with its own ALTER DATABASE SCOPED CONFIGURATION statement, so when the server rejects one of them, its error is reported and the others are still changed. A value that is already set is left alone.
 
         Which configurations exist and which values they accept depends on the version and edition of the engine. Use Get-DbaDbScopedConfiguration to see what a database has.
 
         Things to know before you change a value:
+        - In an availability group, run the command against the primary replica, also to change the value for secondaries.
         - For recommended MAXDOP values, use Test-DbaMaxDop and Set-DbaMaxDop. This command sets MAXDOP to exactly the value you give.
         - Some configurations have no effect on Standard edition, even if their value is ON: BATCH_MODE_ON_ROWSTORE, CE_FEEDBACK, DOP_FEEDBACK and the memory grant feedback configurations.
         - Values that need quotes, such as a URL for LEDGER_DIGEST_STORAGE_ENDPOINT or a time zone name for TIME_ZONE, are refused. Set them with T-SQL, for example with Invoke-DbaQuery.
@@ -28,18 +29,32 @@ function Set-DbaDbScopedConfiguration {
         For MFA support, please use Connect-DbaInstance.
 
     .PARAMETER Database
-        Specifies the user databases to change, by their exact names. Required, so that no database is changed by accident.
+        Specifies the user databases of the instances in -SqlInstance to change, by their exact names. Required with -SqlInstance, so that no database is changed by accident.
 
         master, model, msdb and tempdb are skipped with a warning.
 
     .PARAMETER ExcludeDatabase
         Leaves out databases from those named in -Database.
 
+    .PARAMETER InputObject
+        Accepts databases from Get-DbaDatabase, which need -Name, or configurations from Get-DbaDbScopedConfiguration, each of which is changed. Cannot be combined with -SqlInstance, -Database or -ExcludeDatabase.
+
+        The command does not change the piped object. Unsaved changes on it are not sent to the server, and it shows the old values until you refresh it. The returned objects have the new values.
+
     .PARAMETER Name
         The names of the configurations to change, for example MAXDOP or LEGACY_CARDINALITY_ESTIMATION. The names are not case sensitive. A name that a database does not have is reported for that database.
 
+        Not allowed with configurations from Get-DbaDbScopedConfiguration, use -Name there to choose them.
+
     .PARAMETER Value
-        The new value for every configuration in -Name, for example ON, OFF or a number. Only letters, digits and underscores are allowed. The server decides whether a configuration accepts the value.
+        The new value for every chosen configuration, for example ON, OFF or a number. Only letters, digits and underscores are allowed. The server decides whether a configuration accepts the value.
+
+        -Value, -ValueForSecondary or both are required.
+
+    .PARAMETER ValueForSecondary
+        The new value for readable secondaries, with the same rules as -Value. PRIMARY resets it, so that the secondaries use the value of the primary again.
+
+        Not every configuration can have its own value for secondaries. The server rejects it, for example, for IDENTITY_CACHE.
 
     .PARAMETER WhatIf
         If this switch is enabled, no actions are performed but informational messages will be displayed that explain what would happen if the command were to run.
@@ -55,7 +70,7 @@ function Set-DbaDbScopedConfiguration {
     .OUTPUTS
         Microsoft.SqlServer.Management.Smo.DatabaseScopedConfiguration
 
-        Returns one object per configuration that was changed or already had the value, read after the change. Configurations that failed return nothing, and neither do those that -WhatIf or -Confirm kept from being changed.
+        Returns one object per configuration, read after the change, if at least one value was changed or all of them were already set. If nothing was changed because the server rejected a value, or because of -WhatIf or -Confirm, nothing is returned.
 
         Default display properties (via Select-DefaultView):
         - ComputerName: The computer name of the SQL Server instance
@@ -101,6 +116,21 @@ function Set-DbaDbScopedConfiguration {
 
         Shows what would be changed to set MAXDOP to 4 in the database Sales, without changing it.
 
+    .EXAMPLE
+        PS C:\> Set-DbaDbScopedConfiguration -SqlInstance sql2022 -Database Sales -Name MAXDOP -Value 4 -ValueForSecondary 8
+
+        Sets MAXDOP of the database Sales to 4 on the primary and to 8 on readable secondaries.
+
+    .EXAMPLE
+        PS C:\> Get-DbaDatabase -SqlInstance sql2022 -ExcludeSystem | Set-DbaDbScopedConfiguration -Name QUERY_OPTIMIZER_HOTFIXES -Value ON
+
+        Turns on the query optimizer hotfixes in every user database on sql2022.
+
+    .EXAMPLE
+        PS C:\> Get-DbaDbScopedConfiguration -SqlInstance sql2022 -Name LEGACY_CARDINALITY_ESTIMATION | Set-DbaDbScopedConfiguration -ValueForSecondary PRIMARY
+
+        Resets the value for secondaries of LEGACY_CARDINALITY_ESTIMATION in every user database on sql2022.
+
     #>
     [CmdletBinding(SupportsShouldProcess)]
     param (
@@ -108,39 +138,91 @@ function Set-DbaDbScopedConfiguration {
         [PSCredential]$SqlCredential,
         [string[]]$Database,
         [string[]]$ExcludeDatabase,
+        [Parameter(ValueFromPipeline)]
+        [object[]]$InputObject,
         [string[]]$Name,
         [string]$Value,
+        [string]$ValueForSecondary,
         [switch]$EnableException
     )
     begin {
         $systemDatabase = "master", "model", "msdb", "tempdb"
+        # Piped objects arrive one by one, but their instance is reported only once.
+        $skippedInstance = @()
 
-        if (-not $Name -or (Test-Bound -Not "Value")) {
-            Stop-Function -Message "You must specify Name and Value"
+        # The SMO properties to set, in the order they are set.
+        $requestedValues = [ordered]@{ }
+        if (Test-Bound "Value") {
+            $requestedValues["Value"] = $Value
+        }
+        if (Test-Bound "ValueForSecondary") {
+            $requestedValues["ValueForSecondary"] = $ValueForSecondary
+        }
+        if ($requestedValues.Count -eq 0) {
+            Stop-Function -Message "You must specify Value, ValueForSecondary or both"
             return
         }
 
         # SMO puts the value into the T-SQL as it is, so this check is what keeps other T-SQL out. It is case sensitive,
         # because ignoring case lets characters outside of ASCII match, and ends with \z, because $ allows a line break.
-        if ($Value -cnotmatch "^[A-Za-z0-9_]+\z") {
-            Stop-Function -Message "The value [$Value] is not allowed, only letters, digits and underscores are. Use T-SQL (ALTER DATABASE SCOPED CONFIGURATION) for values that need quotes."
-            return
+        foreach ($requestedValue in $requestedValues.Values) {
+            if ($requestedValue -cnotmatch "^[A-Za-z0-9_]+\z") {
+                Stop-Function -Message "The value [$requestedValue] is not allowed, only letters, digits and underscores are. Use T-SQL (ALTER DATABASE SCOPED CONFIGURATION) for values that need quotes."
+                return
+            }
         }
     }
     process {
         if (Test-FunctionInterrupt) { return }
 
-        # An empty -Database must not reach Get-DbaDatabase, which would return every database.
-        if (-not $SqlInstance -or -not $Database) {
-            Stop-Function -Message "You must specify SqlInstance and Database"
-            return
+        if ($InputObject) {
+            if ($SqlInstance -or $Database -or $ExcludeDatabase) {
+                Stop-Function -Message "InputObject cannot be combined with SqlInstance, Database or ExcludeDatabase"
+                return
+            }
+            $targets = $InputObject
+        } else {
+            # An empty -Database must not reach Get-DbaDatabase, which would return every database.
+            if (-not $SqlInstance -or -not $Database) {
+                Stop-Function -Message "You must specify SqlInstance and Database, or pipe in databases or database scoped configurations"
+                return
+            }
+            $targets = $SqlInstance
         }
 
-        foreach ($instance in $SqlInstance) {
-            try {
-                $server = Connect-DbaInstance -SqlInstance $instance -SqlCredential $SqlCredential
-            } catch {
-                Stop-Function -Message "Failure" -Category ConnectionError -ErrorRecord $_ -Target $instance -Continue
+        foreach ($target in $targets) {
+            $pipedDatabase = $null
+            $configurationNames = $Name
+
+            if ($target -is [Microsoft.SqlServer.Management.Smo.DatabaseScopedConfiguration]) {
+                if ($Name) {
+                    Stop-Function -Message "Name cannot be combined with configurations from Get-DbaDbScopedConfiguration, because each of them is changed"
+                    return
+                }
+                $pipedDatabase = $target.Parent
+                $configurationNames = $target.Name
+            } elseif (-not $Name) {
+                Stop-Function -Message "You must specify Name"
+                return
+            } elseif ($target -is [Microsoft.SqlServer.Management.Smo.Database]) {
+                $pipedDatabase = $target
+            } elseif ($InputObject) {
+                Stop-Function -Message "InputObject takes databases from Get-DbaDatabase or configurations from Get-DbaDbScopedConfiguration, not $($target.GetType().FullName)" -Continue
+            }
+
+            if ($pipedDatabase) {
+                $server = $pipedDatabase.Parent
+                $instance = $server.DomainInstanceName
+                if ($instance -in $skippedInstance) {
+                    continue
+                }
+            } else {
+                $instance = $target
+                try {
+                    $server = Connect-DbaInstance -SqlInstance $instance -SqlCredential $SqlCredential
+                } catch {
+                    Stop-Function -Message "Failure" -Category ConnectionError -ErrorRecord $_ -Target $instance -Continue
+                }
             }
 
             try {
@@ -149,28 +231,39 @@ function Set-DbaDbScopedConfiguration {
                 Stop-Function -Message "Cannot tell whether $server supports database scoped configurations" -ErrorRecord $_ -Target $instance -Continue
             }
             if (-not $supportsScopedConfiguration) {
+                $skippedInstance += $server.DomainInstanceName
                 Stop-Function -Message "Database scoped configurations require SQL Server 2016 or later. Skipping $server." -Target $instance -Continue
             }
 
-            foreach ($systemName in $systemDatabase | Where-Object { $PSItem -in $Database }) {
-                Write-Message -Level Warning -Message "Skipping system database $systemName on $server." -Target $instance
+            if ($pipedDatabase) {
+                # Alter() sends every unsaved change of a database object, and the piped one belongs to the caller.
+                try {
+                    $databases = New-Object -TypeName Microsoft.SqlServer.Management.Smo.Database -ArgumentList $server, $pipedDatabase.Name
+                    $databases.Refresh()
+                } catch {
+                    Stop-Function -Message "Cannot read $($pipedDatabase.Name) on $server" -ErrorRecord $_ -Target $pipedDatabase.Name -Continue
+                }
+            } else {
+                foreach ($systemName in $systemDatabase | Where-Object { $PSItem -in $Database }) {
+                    Write-Message -Level Warning -Message "Skipping system database $systemName on $server." -Target $instance
+                }
+                $splatDatabase = @{
+                    SqlInstance     = $server
+                    Database        = $Database
+                    ExcludeDatabase = $ExcludeDatabase + $systemDatabase
+                }
+                $databases = Get-DbaDatabase @splatDatabase
             }
-            $splatDatabase = @{
-                SqlInstance     = $server
-                Database        = $Database
-                ExcludeDatabase = $ExcludeDatabase + $systemDatabase
-            }
-            $databases = Get-DbaDatabase @splatDatabase
 
             foreach ($db in $databases) {
-                if (-not $db.IsAccessible) {
-                    Write-Message -Level Verbose -Message "Skipping $($db.Name) on $server, because it is not accessible."
+                if ($db.Name -in $systemDatabase -or -not $db.IsAccessible) {
+                    Write-Message -Level Verbose -Message "Skipping $($db.Name) on $server, because it is a system database or not accessible."
                     continue
                 }
 
                 # The target of the messages is the name of the database, not the SMO object: the logging runspace reads the whole
                 # object tree of a target over a connection of its own, which stays in the database and blocks a later drop.
-                foreach ($configurationName in $Name) {
+                foreach ($configurationName in $configurationNames) {
                     try {
                         # The filter here and not -Name, because an empty -Name returns every entry.
                         $configuration = Get-DbaDbScopedConfiguration -InputObject $db -EnableException | Where-Object Name -eq $configurationName
@@ -182,25 +275,45 @@ function Set-DbaDbScopedConfiguration {
                         Stop-Function -Message "The database scoped configuration [$configurationName] does not exist in $($db.Name) on $server" -Category ObjectNotFound -Target $db.Name -Continue
                     }
 
-                    if ($configuration.Value -eq $Value) {
-                        Write-Message -Level Verbose -Message "$configurationName of $($db.Name) on $server is already $Value"
+                    $pendingProperties = @()
+                    $changes = @()
+                    foreach ($property in $requestedValues.Keys) {
+                        if ($configuration.PSObject.Properties[$property].Value -eq $requestedValues[$property]) {
+                            Write-Message -Level Verbose -Message "$property of $configurationName in $($db.Name) on $server is already $($requestedValues[$property])"
+                        } else {
+                            $pendingProperties += $property
+                            $changes += "$property from $($configuration.PSObject.Properties[$property].Value) to $($requestedValues[$property])"
+                        }
+                    }
+                    if (-not $pendingProperties) {
                         $configuration
                         continue
                     }
 
-                    if ($PSCmdlet.ShouldProcess("$($db.Name) on $server", "Changing $configurationName from $($configuration.Value) to $Value")) {
-                        try {
+                    if ($PSCmdlet.ShouldProcess("$($db.Name) on $server", "Changing $configurationName, $($changes -join " and ")")) {
+                        $changed = $false
+                        foreach ($property in $pendingProperties) {
                             try {
-                                $configuration.Value = $Value
-                                $db.Alter()
-                            } finally {
-                                # After a failure the next Alter() would send the rejected value again, and after a success
-                                # IsValueDefault would be outdated.
-                                $db.DatabaseScopedConfigurations.Refresh($true)
+                                try {
+                                    $configuration.PSObject.Properties[$property].Value = $requestedValues[$property]
+                                    $db.Alter()
+                                    $changed = $true
+                                } finally {
+                                    # After a failure the next Alter() would send the rejected value again, and after a success
+                                    # IsValueDefault would be outdated.
+                                    $db.DatabaseScopedConfigurations.Refresh($true)
+                                }
+                            } catch {
+                                Stop-Function -Message "Cannot change $property of $configurationName in $($db.Name) on $server to $($requestedValues[$property])" -ErrorRecord $_ -Target $db.Name -Continue
                             }
-                            Get-DbaDbScopedConfiguration -InputObject $db -Name $configurationName -EnableException
-                        } catch {
-                            Stop-Function -Message "Cannot change $configurationName of $($db.Name) on $server to $Value" -ErrorRecord $_ -Target $db.Name -Continue
+                        }
+
+                        if ($changed) {
+                            try {
+                                Get-DbaDbScopedConfiguration -InputObject $db -Name $configurationName -EnableException
+                            } catch {
+                                Stop-Function -Message "Cannot read $configurationName of $($db.Name) on $server after the change" -ErrorRecord $_ -Target $db.Name -Continue
+                            }
                         }
                     }
                 }
