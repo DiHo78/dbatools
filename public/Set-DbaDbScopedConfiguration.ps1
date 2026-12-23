@@ -14,6 +14,8 @@ function Set-DbaDbScopedConfiguration {
         - Some configurations have no effect on Standard edition, even if their value is ON: BATCH_MODE_ON_ROWSTORE, CE_FEEDBACK, DOP_FEEDBACK and the memory grant feedback configurations.
         - Values that need quotes, such as a URL for LEDGER_DIGEST_STORAGE_ENDPOINT or a time zone name for TIME_ZONE, are refused. Set them with T-SQL, for example with Invoke-DbaQuery.
         - SQL Server 2017 has three configurations under an older name with the opposite meaning: DISABLE_INTERLEAVED_EXECUTION_TVF, DISABLE_BATCH_MODE_MEMORY_GRANT_FEEDBACK and DISABLE_BATCH_MODE_ADAPTIVE_JOINS. From SQL Server 2019 on, the names have no DISABLE_, so ON there means what OFF means on SQL Server 2017.
+        - SQL Server 2017 lists these three only while they are ON. So this command cannot switch them on, which needs T-SQL. It can switch them OFF, and then returns no object.
+        - For some configurations, such as LIGHTWEIGHT_QUERY_PROFILING, SQL Server applies the value for secondaries (FOR SECONDARY) to the primary, which this command reports as an error but cannot prevent, and -WhatIf cannot show it.
         - GLOBAL_TEMPORARY_TABLE_AUTO_DROP takes effect on SQL Server and Azure SQL Managed Instance only in tempdb, which this command skips.
 
         Works on SQL Server 2016 and later, Azure SQL Database and Azure SQL Managed Instance. Older instances are skipped with a warning. The system databases master, model, msdb and tempdb and databases that are not accessible are never changed.
@@ -70,7 +72,7 @@ function Set-DbaDbScopedConfiguration {
     .OUTPUTS
         Microsoft.SqlServer.Management.Smo.DatabaseScopedConfiguration
 
-        Returns one object per configuration, read after the change, if at least one value was changed or all of them were already set. If nothing was changed because the server rejected a value, or because of -WhatIf or -Confirm, nothing is returned.
+        Returns one object per configuration, read after the change, if at least one value was changed or all of them were already set. If nothing was changed because the server rejected a value or did not set it, or because of -WhatIf or -Confirm, nothing is returned.
 
         Default display properties (via Select-DefaultView):
         - ComputerName: The computer name of the SQL Server instance
@@ -293,11 +295,11 @@ function Set-DbaDbScopedConfiguration {
                     if ($PSCmdlet.ShouldProcess("$($db.Name) on $server", "Changing $configurationName, $($changes -join " and ")")) {
                         $changed = $false
                         foreach ($property in $pendingProperties) {
+                            $valueBefore = $configuration.Value
                             try {
                                 try {
                                     $configuration.PSObject.Properties[$property].Value = $requestedValues[$property]
                                     $db.Alter()
-                                    $changed = $true
                                 } finally {
                                     # After a failure the next Alter() would send the rejected value again, and after a success
                                     # IsValueDefault would be outdated.
@@ -306,6 +308,16 @@ function Set-DbaDbScopedConfiguration {
                             } catch {
                                 Stop-Function -Message "Cannot change $property of $configurationName in $($db.Name) on $server to $($requestedValues[$property])" -ErrorRecord $_ -Target $db.Name -Continue
                             }
+
+                            # For some configurations the server applies FOR SECONDARY to the primary, without an error.
+                            if ($property -eq "ValueForSecondary" -and $ValueForSecondary -ne "PRIMARY" -and $configuration.ValueForSecondary -eq "PRIMARY") {
+                                if ($configuration.Value -eq $valueBefore) {
+                                    Stop-Function -Message "The value for secondaries of $configurationName in $($db.Name) on $server was not set to $ValueForSecondary, although the server reported no error" -Target $db.Name -Continue
+                                }
+                                $changed = $true
+                                Stop-Function -Message "The server applied the value for secondaries of $configurationName in $($db.Name) on $server to the primary, whose value changed from $valueBefore to $($configuration.Value)" -Target $db.Name -Continue
+                            }
+                            $changed = $true
                         }
 
                         if ($changed) {

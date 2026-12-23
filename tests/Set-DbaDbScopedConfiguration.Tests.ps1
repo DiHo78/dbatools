@@ -31,6 +31,9 @@ Describe $CommandName -Tag IntegrationTests {
         # No CI environment has an Azure SQL Database. A lab configuration supplies it through AzureSqlDbServer
         # and everywhere else the Context skips.
         $hasAzureSqlDb = -not [string]::IsNullOrWhiteSpace($TestConfig.AzureSqlDbServer)
+
+        # LIGHTWEIGHT_QUERY_PROFILING came with SQL Server 2019.
+        $hasLightweightProfiling = (Connect-DbaInstance -SqlInstance $TestConfig.InstanceSingle).VersionMajor -ge 15
     }
 
     BeforeAll {
@@ -310,6 +313,50 @@ ALTER DATABASE SCOPED CONFIGURATION SET QUERY_OPTIMIZER_HOTFIXES = OFF;
                 $resultsBoth[0].Value | Should -Be "ON" -Because $run
                 $resultsBoth[0].ValueForSecondary | Should -Be "OFF" -Because $run
             }
+        }
+    }
+
+    Context "When the server applies the value for secondaries to the primary" -Skip:(-not $hasLightweightProfiling) {
+        BeforeAll {
+            $profilingBefore = (Get-DbaDbScopedConfiguration -SqlInstance $server -Database $dbName -Name LIGHTWEIGHT_QUERY_PROFILING -EnableException).Value
+            $null = $server.Query("ALTER DATABASE SCOPED CONFIGURATION SET LIGHTWEIGHT_QUERY_PROFILING = ON", $dbName)
+        }
+
+        AfterAll {
+            $null = $server.Query("ALTER DATABASE SCOPED CONFIGURATION SET LIGHTWEIGHT_QUERY_PROFILING = $profilingBefore", $dbName)
+        }
+
+        It "Reports what happened to the primary and goes on with the next entry" {
+            $splatApplied = @{
+                SqlInstance       = $TestConfig.InstanceSingle
+                Database          = $dbName
+                Name              = "LIGHTWEIGHT_QUERY_PROFILING", "LEGACY_CARDINALITY_ESTIMATION"
+                ValueForSecondary = "OFF"
+                WarningVariable   = "warnApplied"
+                WarningAction     = "SilentlyContinue"
+            }
+            $resultsApplied = @(Set-DbaDbScopedConfiguration @splatApplied)
+            @($warnApplied).Count | Should -Be 1
+            $warnApplied[0] | Should -Match "LIGHTWEIGHT_QUERY_PROFILING.*from ON to OFF"
+            $resultsApplied.Name | Should -Be @("LIGHTWEIGHT_QUERY_PROFILING", "LEGACY_CARDINALITY_ESTIMATION")
+            $resultsApplied.Value | Should -Be @("OFF", "OFF")
+            $resultsApplied.ValueForSecondary | Should -Be @("PRIMARY", "OFF")
+
+            # Now the primary already has the value, so the server changes nothing.
+            $splatApplied["Name"] = "LIGHTWEIGHT_QUERY_PROFILING"
+            $resultsApplied = Set-DbaDbScopedConfiguration @splatApplied
+            $resultsApplied | Should -BeNullOrEmpty
+            @($warnApplied).Count | Should -Be 1
+            $warnApplied[0] | Should -Match "LIGHTWEIGHT_QUERY_PROFILING.*was not set"
+
+            # -Value is applied first, so the old value is ON and not the OFF from before the call.
+            $resultsApplied = @(Set-DbaDbScopedConfiguration @splatApplied -Value ON)
+            @($warnApplied).Count | Should -Be 1
+            $warnApplied[0] | Should -Match "from ON to OFF"
+            $resultsApplied.Count | Should -Be 1
+            $resultsApplied[0].Value | Should -Be "OFF"
+
+            { Set-DbaDbScopedConfiguration @splatApplied -Value ON -EnableException } | Should -Throw "*from ON to OFF*"
         }
     }
 
