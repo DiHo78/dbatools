@@ -533,6 +533,7 @@ $script:xplat = @(
         'Get-DbaDbQueryStoreOption',
         'Get-DbaDbScopedConfiguration',
         'Set-DbaDbQueryStoreOption',
+        'Set-DbaDbScopedConfiguration',
         'Restore-DbaDatabase',
         'Get-DbaDbFileMapping',
         'Copy-DbaDbQueryStoreOption',

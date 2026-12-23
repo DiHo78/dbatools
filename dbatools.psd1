@@ -646,6 +646,7 @@
         'Set-DbaDbQueryStoreOption',
         'Set-DbaDbRecoveryModel',
         'Set-DbaDbSchema',
+        'Set-DbaDbScopedConfiguration',
         'Set-DbaDbSequence',
         'Set-DbaDbState',
         'Set-DbaEndpoint',
