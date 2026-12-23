@@ -191,7 +191,7 @@ function Get-DbaDbScopedConfiguration {
                     $db.DatabaseScopedConfigurations.Refresh($true)
                     $configurations = @($db.DatabaseScopedConfigurations)
                 } catch {
-                    Stop-Function -Message "Cannot read the database scoped configurations of $($db.Name) on $server" -ErrorRecord $_ -Target $db -Continue
+                    Stop-Function -Message "Cannot read the database scoped configurations of $($db.Name) on $server" -ErrorRecord $_ -Target $db.Name -Continue
                 }
 
                 foreach ($configuration in $configurations) {
