@@ -86,6 +86,8 @@ ALTER DATABASE SCOPED CONFIGURATION SET QUERY_OPTIMIZER_HOTFIXES = OFF;
                 "2; ALTER DATABASE SCOPED CONFIGURATION SET QUERY_OPTIMIZER_HOTFIXES = ON",
                 "'https://dbatools.blob.core.windows.net'",
                 "2`n",
+                # The server reads a number joined to a word as two statements.
+                "2CHECKPOINT",
                 # The Kelvin sign equals the letter k in a comparison that ignores case.
                 [string][char]0x212A,
                 ""
@@ -101,12 +103,14 @@ ALTER DATABASE SCOPED CONFIGURATION SET QUERY_OPTIMIZER_HOTFIXES = OFF;
                 }
                 $resultsBadValue = Set-DbaDbScopedConfiguration @splatBadValue
                 $resultsBadValue | Should -BeNullOrEmpty
+                @($warnBadValue).Count | Should -Be 1
                 $warnBadValue -join "`n" | Should -Match "T-SQL"
 
                 $splatBadValue.Remove("Value")
                 $splatBadValue["ValueForSecondary"] = $badValue
                 $resultsBadValue = Set-DbaDbScopedConfiguration @splatBadValue
                 $resultsBadValue | Should -BeNullOrEmpty
+                @($warnBadValue).Count | Should -Be 1
                 $warnBadValue -join "`n" | Should -Match "T-SQL"
             }
             $server.Query($changedQuery, $dbName) | Should -BeNullOrEmpty

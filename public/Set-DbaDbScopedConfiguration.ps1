@@ -49,7 +49,7 @@ function Set-DbaDbScopedConfiguration {
         Not allowed with configurations from Get-DbaDbScopedConfiguration, use -Name there to choose them.
 
     .PARAMETER Value
-        The new value for every chosen configuration, for example ON, OFF or a number. Only letters, digits and underscores are allowed. The server decides whether a configuration accepts the value.
+        The new value for every chosen configuration, for example ON, OFF or a number. It must be a whole number, or a word of letters, digits and underscores that does not start with a digit. The server decides whether a configuration accepts the value.
 
         -Value, -ValueForSecondary or both are required.
 
@@ -167,9 +167,10 @@ function Set-DbaDbScopedConfiguration {
 
         # SMO puts the value into the T-SQL as it is, so this check is what keeps other T-SQL out. It is case sensitive,
         # because ignoring case lets characters outside of ASCII match, and ends with \z, because $ allows a line break.
+        # A word must not start with a digit, because the server reads a number joined to a word as two statements.
         foreach ($requestedValue in $requestedValues.Values) {
-            if ($requestedValue -cnotmatch "^[A-Za-z0-9_]+\z") {
-                Stop-Function -Message "The value [$requestedValue] is not allowed, only letters, digits and underscores are. Use T-SQL (ALTER DATABASE SCOPED CONFIGURATION) for values that need quotes."
+            if ($requestedValue -cnotmatch "^([0-9]+|[A-Za-z_][A-Za-z0-9_]*)\z") {
+                Stop-Function -Message "The value [$requestedValue] is not allowed. Use a whole number, or a word of letters, digits and underscores that does not start with a digit. For other values, use T-SQL (ALTER DATABASE SCOPED CONFIGURATION)."
                 return
             }
         }
